@@ -81,9 +81,13 @@ A presentation version of this same diagram is at [pipeline_diagram.html](pipeli
 
 ### Requirements
 
+Python 3.11 or newer — current yt-dlp releases no longer support older versions, and macOS's built-in `/usr/bin/python3` is 3.9. Install one with Homebrew and keep the project's packages in its own environment:
+
 ```bash
-pip install -r requirements.txt
-playwright install chromium
+brew install python@3.12
+python3.12 -m venv .venv
+.venv/bin/pip install -r requirements.txt
+.venv/bin/playwright install chromium
 ```
 
 ### Environment variables
@@ -267,7 +271,7 @@ Two agents run every five minutes: `com.stocksonspaces.checkrun` for X Spaces an
 launchctl load -w ~/Library/LaunchAgents/com.stocksonspaces.zoomqueue.plist
 ```
 
-Both plists set `PATH` explicitly — launchd otherwise supplies only `/usr/bin:/bin:/usr/sbin:/sbin`, which omits Homebrew and hides ffmpeg from yt-dlp.
+Both plists run `.venv/bin/python` (not `/usr/bin/python3`), so the scheduled jobs use the same Python and packages as the setup above. Both also set `PATH` explicitly — launchd otherwise supplies only `/usr/bin:/bin:/usr/sbin:/sbin`, which omits Homebrew and hides ffmpeg from yt-dlp.
 
 Because both write `output/state.json`, and a Playwright fetch plus a Claude summarization easily outlasts the five-minute interval, they serialize on `output/state.lock` (`state_lock()` in [pipeline.py](pipeline.py)). Whichever gets there second logs that it skipped the cycle and picks the work up on its next tick. Without that they would eventually read the same state, write it back independently, and silently drop an entry — surfacing later as a duplicate email or a re-summarized episode.
 
