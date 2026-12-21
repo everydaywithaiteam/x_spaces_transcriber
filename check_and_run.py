@@ -26,7 +26,7 @@ import json
 import os
 from html import escape
 import sys
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 # Load .env
@@ -62,6 +62,11 @@ BLOCKED_RUNS_BEFORE_EMAIL = 3
 # Six runs in a row (~30 min) is a broken pipeline: in Nov 2026 X's longer
 # Space IDs made every download fail ~2,900 times over three days, silently.
 SPACE_FAILURE_RUNS_BEFORE_EMAIL = 6
+
+# The profile sometimes links a Space X has no data for, next to the real one.
+# That is not a failure, unless a day later no Space from that day was processed:
+# then the empty record may have been the real Space.
+EMPTY_SPACE_GRACE = timedelta(hours=24)
 
 
 def now_iso() -> str:
@@ -198,6 +203,71 @@ def notify_space_recovered(recovered: dict):
             + "".join(f"<li>{escape(l[2:])}</li>" for l in lines) + "</ul>")
     if send_email(subject, plain, html):
         log(f"Space-recovered email sent for {', '.join(recovered)}")
+
+
+def record_empty_space(state: dict, space_id: str, url: str):
+    """Remember when a Space X has no data for was first seen."""
+    state.setdefault("empty_spaces", {}).setdefault(
+        space_id, {"url": url, "since": now_iso(), "settled": False})
+
+
+def _local_date(iso: str) -> str:
+    return datetime.fromisoformat(iso).astimezone().strftime("%Y-%m-%d")
+
+
+def _processed_dates(state: dict) -> set:
+    """Local dates that have at least one processed Space."""
+    dates = set()
+    for entry in state["processed"].values():
+        if entry.get("recorded_date"):
+            dates.add(entry["recorded_date"])
+        elif entry.get("processed_at"):
+            dates.add(_local_date(entry["processed_at"]))
+    return dates
+
+
+def check_empty_spaces(state: dict, discovered_ids: set):
+    """Email once if an empty record may have cost us a real Space.
+
+    Runs even after the link leaves the profile. Settled records are kept while
+    the link is still listed, so it is not mistaken for a new one.
+    """
+    empty = state.get("empty_spaces", {})
+    for space_id in [sid for sid in empty if sid in state["processed"]]:
+        del empty[space_id]
+
+    dates = _processed_dates(state)
+    now = datetime.now(timezone.utc)
+    due = {}
+    for space_id, r in empty.items():
+        if r["settled"] or now - datetime.fromisoformat(r["since"]) < EMPTY_SPACE_GRACE:
+            continue
+        if _local_date(r["since"]) in dates:
+            r["settled"] = True
+        else:
+            due[space_id] = r
+
+    if due:
+        intro = ("X listed these Spaces on the profile but returned no data for them, and no "
+                 "other Space from the same day was processed. You may be missing a summary; "
+                 "open the link to check.")
+        lines = [f"{sid}: first seen {_local_date(r['since'])}, {r['url']}"
+                 for sid, r in due.items()]
+        subject = f"X Spaces: possible missed Space — {datetime.now().strftime('%Y-%m-%d')}"
+        plain = intro + "\n\n" + "\n".join(f"- {line}" for line in lines)
+        html = (f"<p>{escape(intro)}</p><ul>"
+                + "".join(f"<li>{escape(line)}</li>" for line in lines) + "</ul>")
+        if send_email(subject, plain, html):
+            for r in due.values():
+                r["settled"] = True
+            log(f"Possible-missed-Space email sent for {', '.join(due)}")
+
+    if discovered_ids:
+        for space_id in [sid for sid, r in empty.items()
+                         if r["settled"] and sid not in discovered_ids]:
+            del empty[space_id]
+    if not empty:
+        state.pop("empty_spaces", None)
 
 
 def _inert_feature_fields() -> dict:
@@ -380,6 +450,12 @@ def run(args):
         meta = fetch_space_meta(url, "chrome", args.cookies_file)
         recorded_date = meta["recorded_date"]
 
+        if meta.get("no_data"):
+            log(f"Skipping {space_id}: X has no data for this Space — will check again next run")
+            if not args.dry_run:
+                record_empty_space(state, space_id, url)
+            continue
+
         # A Space that is still live has no replay yet, and following the live
         # edge captures only its tail. Leave it alone — the next scheduled run
         # picks up the replay, usually within half an hour of it ending.
@@ -466,6 +542,7 @@ def run(args):
     if not args.dry_run:
         notify_space_failures(state)
         notify_space_recovered(recovered)
+        check_empty_spaces(state, {extract_space_id(u) for u in urls})
 
     if deferred:
         log(f"{deferred} Space(s) deferred until their replay is published")

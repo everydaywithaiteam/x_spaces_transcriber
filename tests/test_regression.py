@@ -480,7 +480,7 @@ class FetchSpaceMetaTests(unittest.TestCase):
         with mock.patch.dict(sys.modules, {"yt_dlp": boom}):
             with mock.patch.object(pipeline, "log", lambda *a: None):
                 meta = pipeline.fetch_space_meta("https://x.com/i/spaces/a")
-        self.assertEqual(meta, {"recorded_date": None, "live_status": None})
+        self.assertEqual(meta, {"recorded_date": None, "live_status": None, "no_data": False})
 
 
 class LiveDownloadRefusalTests(TempDirTest):

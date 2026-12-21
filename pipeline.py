@@ -227,11 +227,25 @@ def x_block_reason(page_url: str, body_text: str = "") -> Optional[str]:
     return None
 
 
+def is_empty_space_record(error: Exception, space_id: str) -> bool:
+    """True when X answered for exactly this Space ID but had no data for it.
+
+    X returns {"audioSpace": {"is_subscribed": false}} for such IDs, the same as
+    for one that never existed, and yt-dlp dies with KeyError('metadata'). The ID
+    in yt-dlp's message must be the full one: in Nov 2026 it asked for truncated
+    IDs and hit this same error on real Spaces, which has to stay a loud failure.
+    """
+    text = str(error)
+    return "KeyError('metadata')" in text and re.search(
+        rf"(?<![0-9A-Za-z]){re.escape(space_id)}:", text) is not None
+
+
 def fetch_space_meta(url: str, cookies_from_browser: str = None,
                      cookies_file: str = None) -> dict:
     """Metadata-only probe: when the Space aired, and whether it has ended.
 
-    Returns {"recorded_date": YYYY-MM-DD or None, "live_status": str or None}.
+    Returns {"recorded_date": YYYY-MM-DD or None, "live_status": str or None,
+    "no_data": bool}. `no_data` means X has no record behind this Space ID.
     One yt-dlp call answers both, so gating on live status costs no extra
     round-trip over the date lookup the catch-up loop already did.
 
@@ -248,12 +262,14 @@ def fetch_space_meta(url: str, cookies_from_browser: str = None,
     elif cookies_from_browser:
         ydl_opts["cookiesfrombrowser"] = (cookies_from_browser,)
 
-    meta = {"recorded_date": None, "live_status": None}
+    meta = {"recorded_date": None, "live_status": None, "no_data": False}
     try:
         with yt_dlp.YoutubeDL(ydl_opts) as ydl:
             info = ydl.extract_info(url, download=False)
     except Exception as e:
-        log(f"Could not fetch metadata for {url}: {e}")
+        meta["no_data"] = is_empty_space_record(e, extract_space_id(url))
+        if not meta["no_data"]:
+            log(f"Could not fetch metadata for {url}: {e}")
         return meta
 
     meta["live_status"] = info.get("live_status")
